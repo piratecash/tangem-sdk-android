@@ -14,6 +14,7 @@ import androidx.lifecycle.LifecycleOwner
 import com.tangem.Log
 import com.tangem.common.extensions.VoidCallback
 import com.tangem.common.nfc.ReadingActiveListener
+import kotlin.concurrent.Volatile
 
 /**
  * Helps use NFC, leveraging Android NFC functionality.
@@ -22,6 +23,7 @@ import com.tangem.common.nfc.ReadingActiveListener
  */
 class NfcManager : NfcAdapter.ReaderCallback, ReadingActiveListener, DefaultLifecycleObserver {
 
+    @Volatile
     override var readingIsActive: Boolean = false
         set(value) {
             Log.nfc { "set readingIsActive $value" }

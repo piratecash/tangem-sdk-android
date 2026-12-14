@@ -18,8 +18,10 @@ internal fun IsoDep.closeInternal(onError: () -> Unit) {
     Log.nfc { "closeInternal" }
     try {
         this.close()
-    } catch (e: IOException) {
-        Log.nfc { "closeInternal error $e" }
+    } catch (e: Exception) {
+        // SecurityException happens when a tag has been ignored or has left and is out of date
+        if (e !is IOException && e !is SecurityException) throw e
+        Log.nfc { "closeInternal error ${e.javaClass.simpleName}" }
         onError()
     }
 }

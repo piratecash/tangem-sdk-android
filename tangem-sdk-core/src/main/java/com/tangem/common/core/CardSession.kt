@@ -12,6 +12,7 @@ import com.tangem.common.UserCodeType
 import com.tangem.common.apdu.Apdu
 import com.tangem.common.apdu.CommandApdu
 import com.tangem.common.apdu.ResponseApdu
+import com.tangem.common.apdu.StatusWord
 import com.tangem.common.card.EncryptionMode
 import com.tangem.common.doOnFailure
 import com.tangem.common.doOnResult
@@ -43,7 +44,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onCompletion
@@ -198,20 +198,7 @@ class CardSession(
         }
 
         scope.launch {
-            reader.tag
-                .drop(1)
-                .collect {
-                    if (it == null) {
-                        viewDelegate.onTagLost(productType = environment.config.productType)
-                    } else {
-                        viewDelegate.onTagConnected()
-                        onTagConnectedAfterResume?.invoke()
-                        onTagConnectedAfterResume = null
-                    }
-                }
-        }
-
-        scope.launch {
+            var isFirstEmission = true
             reader.tag
                 .onCompletion {
                     val exception = it as? CancellationException ?: return@onCompletion
@@ -222,12 +209,24 @@ class CardSession(
                         onSessionStarted(this@CardSession, cause)
                     }
                 }
-                .collect {
-                    if (it == null && connectedTag != null && state == CardSessionState.Active) {
-                        environment.encryptionKey = null
+                .collect { tagType ->
+                    if (tagType == null && connectedTag != null && state == CardSessionState.Active) {
+                        if (environment.encryptionMode != EncryptionMode.None) {
+                            environment.encryptionKey = null
+                        }
                         connectedTag = null
-                    } else if (it != null) {
-                        connectedTag = it
+                    } else if (tagType != null) {
+                        connectedTag = tagType
+                    }
+
+                    if (isFirstEmission) {
+                        isFirstEmission = false
+                    } else if (tagType == null) {
+                        viewDelegate.onTagLost(productType = environment.config.productType)
+                    } else {
+                        viewDelegate.onTagConnected()
+                        onTagConnectedAfterResume?.invoke()
+                        onTagConnectedAfterResume = null
                     }
                 }
         }
@@ -394,16 +393,44 @@ class CardSession(
         saveUserCodeIfNeeded()
     }
 
-    fun send(apdu: CommandApdu, callback: CompletionCallback<ResponseApdu>) {
+    fun send(
+        apdu: CommandApdu,
+        callback: CompletionCallback<ResponseApdu>,
+    ) = send(apdu = apdu, retryOnTagLost = true, callback = callback)
+
+    fun send(
+        apdu: CommandApdu,
+        retryOnTagLost: Boolean,
+        callback: CompletionCallback<ResponseApdu>,
+    ) {
         Log.session { "send CommandApdu" }
         subscriptionJob?.cancel()
+        if (!retryOnTagLost) {
+            if (reader.tag.replayCache.lastOrNull() == null) {
+                val error = TangemSdkError.TagLost()
+                Log.error { "$error" }
+                callback(CompletionResult.Failure(error))
+                return
+            }
+            subscriptionJob = scope.launch {
+                val result = if (reader.tag.replayCache.lastOrNull() == null) {
+                    CompletionResult.Failure(TangemSdkError.TagLost())
+                } else {
+                    transceiveEncryptedOnce(apdu)
+                }
+                subscriptionJob = null
+                if (result is CompletionResult.Failure) {
+                    Log.error { "${result.error}" }
+                }
+                callback(result)
+            }
+            return
+        }
+
         subscriptionJob = scope.launch {
             reader.tag
                 .filterNotNull()
-                .map { establishEncryptionIfNeeded() }
-                .map { apdu.encrypt(environment.encryptionMode, environment.encryptionKey) }
-                .map { encryptedApdu -> reader.transceiveApdu(encryptedApdu) }
-                .map { responseApdu -> decrypt(responseApdu) }
+                .map { transceiveEncryptedOnce(apdu) }
                 .catch {
                     if (it is TangemSdkError) {
                         Log.error { "$it" }
@@ -420,21 +447,37 @@ class CardSession(
                             callback(result)
                         }
                         is CompletionResult.Failure -> {
-                            when (result.error) {
-                                is TangemSdkError.TagLost -> Log.session { "tag lost. Waiting for tag..." }
-                                else -> {
-                                    Log.error { "${result.error}" }
-                                    subscriptionJob?.let {
-                                        it.cancel()
-                                        subscriptionJob = null
-                                    }
-                                    callback(result)
+                            if (result.error is TangemSdkError.TagLost) {
+                                Log.session { "tag lost. Waiting for tag..." }
+                            } else {
+                                Log.error { "${result.error}" }
+                                subscriptionJob?.let {
+                                    it.cancel()
+                                    subscriptionJob = null
                                 }
+                                callback(result)
                             }
                         }
                     }
                 }
         }
+    }
+
+    private suspend fun transceiveEncryptedOnce(apdu: CommandApdu): CompletionResult<ResponseApdu> = try {
+        when (val keyResult = establishEncryptionIfNeeded()) {
+            is CompletionResult.Failure -> CompletionResult.Failure(keyResult.error)
+            is CompletionResult.Success -> {
+                val encryptionKey = keyResult.data
+                val encryptedApdu = apdu.encrypt(environment.encryptionMode, encryptionKey)
+                decrypt(reader.transceiveApdu(encryptedApdu), encryptionKey)
+            }
+        }
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: TangemSdkError) {
+        CompletionResult.Failure(error)
+    } catch (error: Exception) {
+        CompletionResult.Failure(error.toTangemSdkError())
     }
 
     fun pause() {
@@ -451,10 +494,11 @@ class CardSession(
         return reader.transceiveRaw(Apdu.build(Apdu.SELECT, Apdu.TANGEM_WALLET_AID))
     }
 
-    private suspend fun establishEncryptionIfNeeded(): CompletionResult<Boolean> {
+    private suspend fun establishEncryptionIfNeeded(): CompletionResult<ByteArray?> {
         Log.session { "establish encryption if needed" }
-        if (environment.encryptionMode == EncryptionMode.None || environment.encryptionKey != null) {
-            return CompletionResult.Success(true)
+        val existingKey = environment.encryptionKey
+        if (environment.encryptionMode == EncryptionMode.None || existingKey != null) {
+            return CompletionResult.Success(existingKey)
         }
 
         val encryptionHelper = EncryptionHelper.create(environment.encryptionMode)
@@ -467,6 +511,14 @@ class CardSession(
 
         when (val response = reader.transceiveApdu(apdu)) {
             is CompletionResult.Success -> {
+                if (response.data.statusWord == StatusWord.NeedEncryption) {
+                    if (environment.encryptionMode == EncryptionMode.Fast) {
+                        environment.encryptionMode = EncryptionMode.Strong
+                        environment.encryptionKey = null
+                        return establishEncryptionIfNeeded()
+                    }
+                    return CompletionResult.Failure(TangemSdkError.NeedEncryption())
+                }
                 val result = try {
                     openSessionCommand.deserialize(environment, response.data)
                 } catch (error: TangemSdkError) {
@@ -474,18 +526,23 @@ class CardSession(
                 }
 
                 val uid = result.uid
-                val protocolKey = environment.accessCode.value?.pbkdf2Hash(uid, iterations = 50)
-                    ?: return CompletionResult.Failure(
-                        TangemSdkError.CryptoUtilsError(
-                            "Failed to establish encryption",
-                        ),
+                val sessionKey = try {
+                    val protocolKey = environment.accessCode.value?.pbkdf2Hash(uid, iterations = 50)
+                        ?: return CompletionResult.Failure(
+                            TangemSdkError.CryptoUtilsError("Failed to establish encryption"),
+                        )
+                    val secret = encryptionHelper.generateSecret(result.sessionKeyB)
+                    (secret + protocolKey).calculateSha256()
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    return CompletionResult.Failure(
+                        TangemSdkError.CryptoUtilsError(error.message ?: "Failed to establish encryption"),
                     )
-
-                val secret = encryptionHelper.generateSecret(result.sessionKeyB)
-                val sessionKey = (secret + protocolKey).calculateSha256()
+                }
                 environment.encryptionKey = sessionKey
 
-                return CompletionResult.Success(true)
+                return CompletionResult.Success(sessionKey)
             }
             is CompletionResult.Failure -> {
                 Log.session { "establish encryption Failure ${response.error}" }
@@ -494,13 +551,20 @@ class CardSession(
         }
     }
 
-    private fun decrypt(result: CompletionResult<ResponseApdu>): CompletionResult<ResponseApdu> {
+    private fun decrypt(
+        result: CompletionResult<ResponseApdu>,
+        encryptionKey: ByteArray?,
+    ): CompletionResult<ResponseApdu> {
         return when (result) {
             is CompletionResult.Success -> {
                 try {
-                    CompletionResult.Success(result.data.decrypt(environment.encryptionKey))
+                    CompletionResult.Success(result.data.decrypt(encryptionKey))
                 } catch (error: TangemSdkError) {
                     CompletionResult.Failure(error)
+                } catch (error: Exception) {
+                    CompletionResult.Failure(
+                        TangemSdkError.CryptoUtilsError(error.message ?: "Failed to decrypt response"),
+                    )
                 }
             }
             is CompletionResult.Failure -> result

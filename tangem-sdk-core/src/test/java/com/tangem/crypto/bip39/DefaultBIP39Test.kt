@@ -164,6 +164,27 @@ internal class DefaultBIP39Test {
         }.doOnFailure { fail(it) }
     }
 
+    @Test
+    fun getEntropy_12_words_leadingZeroBytes_preservesExact16Bytes() {
+        val bip39 = createDefaultBIP39()
+        val components = bip39.parse("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about")
+        val entropy = bip39.getEntropy(components)
+        assert(entropy.size == 16)
+        assert(entropy.all { it == 0.toByte() })
+    }
+
+    @Test
+    fun getEntropy_24_words_leadingZeroBytes_preservesExact32Bytes() {
+        val bip39 = createDefaultBIP39()
+        val components = bip39.parse(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon " +
+                "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art",
+        )
+        val entropy = bip39.getEntropy(components)
+        assert(entropy.size == 32)
+        assert(entropy.all { it == 0.toByte() })
+    }
+
     private fun createDefaultBIP39(): DefaultBIP39 {
         val wordlistStream = getInputStreamForFile(BIP39WordlistTest.TEST_DICTIONARY_FILE_NAME)
         val biP39Wordlist = BIP39Wordlist(wordlistStream)

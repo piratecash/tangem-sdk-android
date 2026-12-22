@@ -134,9 +134,11 @@ abstract class Command<T : CommandResponse> : ApduSerializable<T>, CardSessionRu
         }
     }
 
+    open val retryOnTagLost: Boolean = true
+
     @Suppress("LongMethod", "ComplexMethod")
     private fun transceiveApdu(apdu: CommandApdu, session: CardSession, callback: CompletionCallback<ResponseApdu>) {
-        session.send(apdu) { result ->
+        session.send(apdu, retryOnTagLost = retryOnTagLost) { result ->
             when (result) {
                 is CompletionResult.Success -> {
                     val responseApdu = result.data
@@ -196,7 +198,7 @@ abstract class Command<T : CommandResponse> : ApduSerializable<T>, CardSessionRu
                     }
                 }
                 is CompletionResult.Failure ->
-                    if (result.error is TangemSdkError.TagLost) {
+                    if (result.error is TangemSdkError.TagLost && retryOnTagLost) {
                         session.viewDelegate.onTagLost(session.environment.config.productType)
                     } else {
                         callback(CompletionResult.Failure(result.error))

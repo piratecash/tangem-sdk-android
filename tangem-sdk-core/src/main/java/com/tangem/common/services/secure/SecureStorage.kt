@@ -14,3 +14,7 @@ interface SecureStorage {
 
     companion object
 }
+
+interface ClearableSecureStorage : SecureStorage {
+    fun clearAll(): Boolean
+}

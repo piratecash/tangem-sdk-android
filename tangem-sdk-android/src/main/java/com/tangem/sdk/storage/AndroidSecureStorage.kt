@@ -5,6 +5,7 @@ import at.favre.lib.armadillo.Armadillo
 import at.favre.lib.armadillo.ArmadilloSharedPreferences
 import com.tangem.common.extensions.hexToBytes
 import com.tangem.common.extensions.toHexString
+import com.tangem.common.services.secure.ClearableSecureStorage
 import com.tangem.common.services.secure.SecureStorage
 
 /**
@@ -12,9 +13,7 @@ import com.tangem.common.services.secure.SecureStorage
  */
 class AndroidSecureStorage(
     private val preferences: ArmadilloSharedPreferences,
-) : SecureStorage {
-
-    private val editor = preferences.edit()
+) : ClearableSecureStorage {
 
     override fun get(account: String): ByteArray? {
         return preferences.getString(account, null)?.hexToBytes()
@@ -25,15 +24,15 @@ class AndroidSecureStorage(
     }
 
     override fun store(key: String, value: String) {
-        editor.putString(key, value).apply()
+        preferences.edit().putString(key, value).apply()
     }
 
     override fun store(data: ByteArray, account: String, overwrite: Boolean) {
-        editor.putString(account, data.toHexString()).apply()
+        preferences.edit().putString(account, data.toHexString()).apply()
     }
 
     override fun delete(account: String) {
-        editor.remove(account).apply()
+        preferences.edit().remove(account).apply()
     }
 
     override fun storeKey(key: ByteArray, account: String) {
@@ -43,6 +42,10 @@ class AndroidSecureStorage(
     override fun readKey(account: String): ByteArray? {
         return get(account)
     }
+
+    override fun clearAll(): Boolean {
+        return preferences.edit().clear().commit()
+    }
 }
 
 fun SecureStorage.Companion.createEncryptedSharedPreferences(
@@ -51,6 +54,10 @@ fun SecureStorage.Companion.createEncryptedSharedPreferences(
 ): ArmadilloSharedPreferences = Armadillo.create(context, storageName).encryptionFingerprint(context).build()
 
 fun SecureStorage.Companion.create(context: Context): SecureStorage {
-    val sharedPreferences = createEncryptedSharedPreferences(context, "tangemSdkStorage")
+    return create(context, "tangemSdkStorage")
+}
+
+fun SecureStorage.Companion.create(context: Context, storageName: String): SecureStorage {
+    val sharedPreferences = createEncryptedSharedPreferences(context, storageName)
     return AndroidSecureStorage(sharedPreferences)
 }

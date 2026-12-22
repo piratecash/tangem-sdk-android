@@ -8,7 +8,6 @@ import com.tangem.common.extensions.leadingZeroPadding
 import com.tangem.common.extensions.toBits
 import com.tangem.crypto.CryptoUtils
 import com.tangem.crypto.pbkdf2sha512
-import java.math.BigInteger
 import java.text.Normalizer
 
 internal class DefaultBIP39(override val wordlist: Wordlist) : BIP39 {
@@ -54,6 +53,7 @@ internal class DefaultBIP39(override val wordlist: Wordlist) : BIP39 {
         return CompletionResult.Success(normalizedMnemonic.pbkdf2sha512(salt = normalizedSalt, iterations = 2048))
     }
 
+    @OptIn(ExperimentalUnsignedTypes::class)
     @Suppress("MagicNumber")
     override fun getEntropy(mnemonicComponents: List<String>): ByteArray {
         val wordlist = getWordlist(mnemonicComponents[0]).words
@@ -69,21 +69,8 @@ internal class DefaultBIP39(override val wordlist: Wordlist) : BIP39 {
         val entropyBitsCount = concatenatedBits.length - checksumBitsCount
         val entropyBits = concatenatedBits.substring(0, entropyBitsCount)
 
-        val entropyData = try {
-            bitStringToByteArray(entropyBits)
-        } catch (exception: Exception) {
-            throw TangemSdkError.MnemonicException(MnemonicErrorResult.InvalidMnemonic)
-        }
-        return entropyData
-    }
-
-    private fun bitStringToByteArray(bitString: String): ByteArray {
-        val dataWithSignBit = BigInteger(bitString, 2).toByteArray()
-        return if (dataWithSignBit[0] == 0.toByte()) {
-            dataWithSignBit.drop(1).toByteArray()
-        } else {
-            dataWithSignBit
-        }
+        return entropyBits.binaryToByteArray()?.toByteArray()
+            ?: throw TangemSdkError.MnemonicException(MnemonicErrorResult.InvalidMnemonic)
     }
 
     @OptIn(ExperimentalUnsignedTypes::class)

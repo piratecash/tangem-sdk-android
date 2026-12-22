@@ -1,8 +1,8 @@
 package com.tangem.common.services
 
-import com.tangem.common.services.secure.SecureStorage
+import com.tangem.common.services.secure.ClearableSecureStorage
 
-class InMemoryStorage : SecureStorage {
+class InMemoryStorage : ClearableSecureStorage {
     private val byteArrayStorage = mutableMapOf<String, ByteArray>()
     private val stringStorage = mutableMapOf<String, String>()
 
@@ -33,5 +33,11 @@ class InMemoryStorage : SecureStorage {
 
     override fun readKey(account: String): ByteArray? {
         return get(account)
+    }
+
+    override fun clearAll(): Boolean {
+        byteArrayStorage.clear()
+        stringStorage.clear()
+        return true
     }
 }

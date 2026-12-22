@@ -9,6 +9,7 @@ import com.tangem.common.apdu.ResponseApdu
 import com.tangem.common.card.Card
 import com.tangem.common.card.CardWallet
 import com.tangem.common.card.EllipticCurve
+import com.tangem.common.card.EncryptionMode
 import com.tangem.common.card.FirmwareVersion
 import com.tangem.common.card.SigningMethod
 import com.tangem.common.core.CardSession
@@ -62,6 +63,9 @@ internal class CreateWalletCommand @Throws constructor(
         private set
 
     private val signingMethod = SigningMethod.build(SigningMethod.Code.SignHash)
+
+    override val retryOnTagLost: Boolean
+        get() = privateKey == null
 
     override fun requiresPasscode(): Boolean = true
 
@@ -133,6 +137,11 @@ internal class CreateWalletCommand @Throws constructor(
         val card = environment.card ?: throw TangemSdkError.MissingPreflightRead()
 
         walletIndex = calculateWalletIndex(card)
+
+        if (privateKey != null && environment.encryptionMode != EncryptionMode.Strong) {
+            environment.encryptionMode = EncryptionMode.Strong
+            environment.encryptionKey = null
+        }
 
         val tlvBuilder = TlvBuilder()
         tlvBuilder.append(TlvTag.Pin, environment.accessCode.value)
